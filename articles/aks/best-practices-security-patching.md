@@ -28,7 +28,7 @@ The guidance has four parts:
 
 | Area | Recommendation |
 | ---- | -------------- |
-| Kubernetes version | Set the cluster auto-upgrade channel to `rapid` (latest minor version) or `stable` (N-1 minor version). Don't use `none`. Use `patch` only if you have a separate process for minor version upgrades. |
+| Kubernetes version | Set the cluster auto-upgrade channel to `rapid` (latest minor version) or `stable` (N-1 minor version). Don't use `none`, unless a Fleet Manager auto-upgrade profile upgrades the cluster instead. Use `patch` only if you have a separate process for minor version upgrades. |
 | Node OS (Linux) | Set the node OS upgrade channel to `SecurityPatch`. |
 | Node OS (Windows and other node images that don't support `SecurityPatch`) | Set the node OS upgrade channel to `NodeImage`. |
 | Maintenance windows | Configure `aksManagedAutoUpgradeSchedule` and `aksManagedNodeOSUpgradeSchedule`. Make the node OS window weekly and at least four hours long. |
@@ -101,7 +101,7 @@ The Kubernetes patch versions contain security fixes for Kubernetes components a
 | `rapid` | Latest patch of the latest supported minor version (N) | **Recommended**. Gets fixes and new minor versions first. |
 | `stable` | Latest patch of minor version N-1 | **Recommended** if you want one more minor version of soak time. This is the default for AKS Automatic. |
 | `patch` | Latest patch of the current minor version | Use only if you also have a scheduled process for minor version upgrades. Otherwise, the cluster falls out of support. |
-| `none` | No automatic upgrades | **Not recommended**. |
+| `none` | No automatic upgrades | **Not recommended**, unless a Fleet Manager auto-upgrade profile upgrades the cluster instead. See [Choose what starts each update](#choose-what-starts-each-update). |
 
 ```azurecli-interactive
 az aks update \
@@ -221,7 +221,7 @@ resources
 Look for these problems:
 
 - A `clusterState` or `poolState` value of `Failed`.
-- An `upgradeChannel` value of `none` or empty, or a `nodeOSChannel` value of `None` or `Unmanaged`.
+- An `upgradeChannel` value of `none` or empty, or a `nodeOSChannel` value of `None` or `Unmanaged`. These values are expected only on fleet members that a Fleet Manager auto-upgrade profile upgrades instead. Make sure that those members match a stage in the profile's update strategy.
 - A `kubernetesVersion` value near the end of support. Compare it to the [AKS release calendar](./supported-kubernetes-versions.md#aks-kubernetes-release-calendar-and-upcoming-versions).
 - A `nodeImageVersion` value older than the versions in the [release tracker](./release-tracker.md) for the region. The date in the version string, for example `202611.20.0`, shows when AKS built the image. Node image versions are supported for 90 days.
 
@@ -320,7 +320,24 @@ When you have more than one cluster, use [Azure Kubernetes Fleet Manager](/azure
 
     The Fleet `SecurityPatch` channel skips Windows nodes. If your fleet has Windows node pools, add a third profile with the `NodeImage` channel.
 
-1. **Let one orchestrator own each update type.** When a Fleet auto-upgrade profile manages Kubernetes versions for a member, set the cluster auto-upgrade channel on that member to `none`. Otherwise, the cluster can upgrade on its own schedule, outside the order in your strategy.
+1. **Choose what starts each update.** See the next section.
+
+### Choose what starts each update
+
+A member cluster keeps its own AKS auto-upgrade channels after it joins a fleet. When a channel is set on the cluster, AKS can upgrade the cluster in its own maintenance window, separately from the order in your Fleet update strategy. For each update type, choose one of these approaches:
+
+| Approach | Cluster channels | Result |
+| -------- | ---------------- | ------ |
+| **Fastest patching** | Keep the channels from [Configure each cluster to stay current](#configure-each-cluster-to-stay-current). | Each cluster gets updates in its own maintenance window. Fleet Manager doesn't control the order. Use update runs for visibility and for on-demand updates. |
+| **Strict order** | Set the matching cluster channel to `none` (Kubernetes) or `None` (node OS) on the members that the Fleet auto-upgrade profile covers. | Fleet Manager controls the order, gates, and wait times. Clusters get updates only from the Fleet profile. |
+
+If you choose **strict order**, do these steps:
+
+- Keep the Fleet auto-upgrade profile enabled. Clusters that have no channel and no enabled profile don't get updates.
+- Make sure that every member matches a stage in the update strategy. Fleet Manager doesn't update members that the strategy doesn't select.
+- Monitor update runs. A failed or stopped run holds back all later stages.
+- Keep each cluster on a supported Kubernetes version. If a version goes out of support, AKS can upgrade the cluster directly, outside your strategy and maintenance windows. For more information, see [AKS platform-initiated upgrades](/azure/kubernetes-fleet/concepts-update-orchestration#aks-platform-initiated-upgrades).
+- Test the configuration on a nonproduction fleet before you apply it to production.
 
 ### Fleet Manager capabilities for safe rollouts
 
