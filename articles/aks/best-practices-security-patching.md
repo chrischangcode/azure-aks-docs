@@ -35,6 +35,7 @@ The guidance has four parts:
 | AKS Automatic | Keep the preconfigured `stable` and `NodeImage` channels. Review maintenance windows and monitor updates. |
 | Maintenance windows | Configure `aksManagedAutoUpgradeSchedule` and `aksManagedNodeOSUpgradeSchedule`. Make the node OS window weekly and at least four hours long. |
 | Cluster extensions | Keep `autoUpgradeMinorVersion` set to `true`. |
+| Unused container images | Enable Image Cleaner on AKS Standard. It's preconfigured on AKS Automatic. |
 | Monitoring | Alert on failed upgrades and node pool rolling failures. Review version drift across all clusters every week. |
 | Multiple clusters | Use Fleet Manager update strategies and auto-upgrade profiles to roll out updates from development to production with approval gates. |
 
@@ -92,7 +93,7 @@ You don't need to take a separate action to get backported fixes. They arrive th
 
 ## Configure each cluster to stay current
 
-For AKS Standard, configure the following four settings. Use the [Bicep and Terraform examples](#configure-upgrades-with-infrastructure-as-code) to manage upgrade channels and maintenance windows in code.
+For AKS Standard, configure the following five controls. Use the [Bicep and Terraform examples](#configure-upgrades-with-infrastructure-as-code) to manage upgrade channels, maintenance windows, and Image Cleaner in code.
 
 ### AKS Automatic settings
 
@@ -103,6 +104,7 @@ For AKS Standard, configure the following four settings. Use the [Bicep and Terr
 | Kubernetes upgrades | Preconfigured as `stable`, which tracks minor version N-1 and its latest patch. You can't change the channel. | Keep the preconfigured channel. |
 | Node OS upgrades | Preconfigured as `NodeImage`, which includes security fixes and bug fixes. You can't change it to `SecurityPatch`. | Keep `NodeImage`. Don't apply the AKS Standard channel examples to Automatic. |
 | Maintenance windows | Automatic provides maintenance schedules that you can change. | Review both schedules. Use weekly windows of at least four hours. |
+| Image Cleaner | Preconfigured to remove unused images with vulnerabilities. | No separate enable command is needed. Verify cleanup runs. |
 | Update monitoring | Automatic upgrades don't replace operational monitoring. | Set up the alerts and weekly reviews in [Monitor update operations](#monitor-update-operations). |
 
 AKS Automatic uses node auto-provisioning (NAP). NAP manages node image updates separately from the cluster's `NodeImage` and `SecurityPatch` channels.
@@ -197,10 +199,32 @@ Node updates drain and replace nodes. Workloads that block a drain also block se
 - Configure surge settings (`maxSurge`) for each node pool. Make sure that you have the virtual machine quota and subnet IP addresses for the surge nodes.
 - Keep cluster extensions on auto-upgrade. Don't set `--auto-upgrade-minor-version false` unless you have a process to update the extension. For more information, see [Cluster extensions](./cluster-extensions.md).
 
+### 5. Remove unused vulnerable images with Image Cleaner
+
+Enable [Image Cleaner](./image-cleaner.md) on AKS Standard to remove unused container images with vulnerabilities from Linux nodes.
+Use a 24-hour cleanup interval to limit how long these images remain on your nodes.
+The minimum interval is 24 hours; the Azure CLI default is one week.
+
+```azurecli-interactive
+az aks update \
+  --resource-group <resource-group-name> \
+  --name <cluster-name> \
+  --enable-image-cleaner \
+  --image-cleaner-interval-hours 24
+```
+
+AKS Automatic preconfigures Image Cleaner. You don't need a separate enable command.
+Image Cleaner doesn't support Windows node pools or AKS virtual nodes.
+
+> [!IMPORTANT]
+> Image Cleaner doesn't patch images or remove images that running containers use.
+> Rebuild your application images with patched dependencies, then redeploy your workloads.
+> Cluster upgrades remain necessary for AKS-managed components.
+
 ### Configure upgrades with infrastructure as code
 
 Keep the upgrade settings in your Bicep or Terraform configuration to prevent later deployments from reverting them.
-These examples configure AKS Standard with `rapid`, `SecurityPatch`, and two weekly maintenance windows.
+These examples configure AKS Standard with `rapid`, `SecurityPatch`, two weekly maintenance windows, and daily image cleanup.
 Use `stable` instead of `rapid` if you prefer minor version N-1.
 Use `NodeImage` for clusters that don't support `SecurityPatch`.
 
@@ -211,12 +235,19 @@ Don't apply a plan that replaces a cluster or changes unrelated settings.
 
 #### Bicep
 
-Add this property inside the `properties` object of your existing `Microsoft.ContainerService/managedClusters` resource:
+Add these properties inside the `properties` object of your existing `Microsoft.ContainerService/managedClusters` resource.
+If `securityProfile` already exists, merge `imageCleaner` into it without removing other security settings.
 
 ```bicep
 autoUpgradeProfile: {
   upgradeChannel: 'rapid'
   nodeOSUpgradeChannel: 'SecurityPatch'
+}
+securityProfile: {
+  imageCleaner: {
+    enabled: true
+    intervalHours: 24
+  }
 }
 ```
 
@@ -274,6 +305,9 @@ Both schedules match the Bicep example:
 automatic_upgrade_channel = "rapid"
 node_os_upgrade_channel   = "SecurityPatch"
 
+image_cleaner_enabled        = true
+image_cleaner_interval_hours = 24
+
 maintenance_window_auto_upgrade {
   frequency   = "Weekly"
   interval    = 1
@@ -298,7 +332,7 @@ Keep version declarations compatible with automatic upgrades.
 Check the plan after AKS upgrades your cluster.
 For the provider schema, see [`azurerm_kubernetes_cluster`](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/kubernetes_cluster).
 
-For AKS Automatic, keep `stable` and `NodeImage` in your cluster configuration.
+For AKS Automatic, keep `stable`, `NodeImage`, and Image Cleaner enabled in your cluster configuration.
 You can use the maintenance window examples to change its schedules.
 
 ## Monitor update operations
@@ -317,6 +351,24 @@ Automatic updates don't help if they fail without anyone noticing. Use the follo
     | `Microsoft.ContainerService.ClusterSupportEnded` | Upgrade immediately to avoid a platform-initiated upgrade. |
 
     For more information, see [Subscribe to AKS events with Azure Event Grid](./quickstart-event-grid.md).
+
+### Verify image cleanup
+
+Check the Image Cleaner configuration:
+
+```azurecli-interactive
+az aks show \
+  --resource-group <resource-group-name> \
+  --name <cluster-name> \
+  --query securityProfile.imageCleaner \
+  --output json
+```
+
+An enabled configuration doesn't prove that cleanup succeeds.
+Review the `eraser-aks-` worker logs for completed scans, image removals, and errors.
+Workers disappear after cleanup, so retain their logs with Container insights.
+Make sure your collection settings include the `kube-system` namespace.
+For instructions, see [Review Image Cleaner cleanup logs](./image-cleaner.md#how-to-review-images-were-cleaned-up-by-image-cleaner).
 
 ### Review version drift every week
 
