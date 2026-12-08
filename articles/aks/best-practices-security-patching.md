@@ -7,6 +7,7 @@ ms.service: azure-kubernetes-service
 author: chrischang
 ms.author: chrischang
 ms.date: 12/08/2026
+ai-usage: ai-assisted
 # Customer intent: As a platform or security engineer, I want a clear, prescriptive configuration for my AKS clusters and fleet, so that every environment receives the latest security patches in an order that matches my safe deployment practices.
 ---
 
@@ -22,15 +23,16 @@ The guidance has four parts:
 1. [Orchestrate updates across your fleet](#orchestrate-updates-across-your-fleet). Use Azure Kubernetes Fleet Manager to apply updates in the order of your safe deployment practices.
 
 > [!TIP]
-> [AKS Automatic](./intro-aks-automatic.md) clusters have automatic cluster and node image upgrades turned on by default. The cluster-level guidance in this article applies mainly to AKS Standard clusters. The monitoring and fleet guidance applies to both.
+> [AKS Automatic](./intro-aks-automatic.md) preconfigures Kubernetes upgrades with `stable` and node OS upgrades with `NodeImage`. You can't change these channels to `rapid`, `SecurityPatch`, or `none`. See [AKS Automatic settings](#aks-automatic-settings) for the controls that you manage.
 
 ## Summary of recommendations
 
 | Area | Recommendation |
 | ---- | -------------- |
 | Kubernetes version | Set the cluster auto-upgrade channel to `rapid` (latest minor version) or `stable` (N-1 minor version). Don't use `none`, unless a Fleet Manager auto-upgrade profile upgrades the cluster instead. Use `patch` only if you have a separate process for minor version upgrades. |
-| Node OS (Linux) | Set the node OS upgrade channel to `SecurityPatch`. |
+| Node OS (Linux, AKS Standard) | Set the node OS upgrade channel to `SecurityPatch` on clusters that support it. |
 | Node OS (Windows and other node images that don't support `SecurityPatch`) | Set the node OS upgrade channel to `NodeImage`. |
+| AKS Automatic | Keep the preconfigured `stable` and `NodeImage` channels. Review maintenance windows and monitor updates. |
 | Maintenance windows | Configure `aksManagedAutoUpgradeSchedule` and `aksManagedNodeOSUpgradeSchedule`. Make the node OS window weekly and at least four hours long. |
 | Cluster extensions | Keep `autoUpgradeMinorVersion` set to `true`. |
 | Monitoring | Alert on failed upgrades and node pool rolling failures. Review version drift across all clusters every week. |
@@ -90,7 +92,22 @@ You don't need to take a separate action to get backported fixes. They arrive th
 
 ## Configure each cluster to stay current
 
-Configure the following four settings on every cluster.
+For AKS Standard, configure the following four settings. Use the [Bicep and Terraform examples](#configure-upgrades-with-infrastructure-as-code) to manage upgrade channels and maintenance windows in code.
+
+### AKS Automatic settings
+
+[AKS Automatic](./intro-aks-automatic.md#node-management-scaling-and-cluster-operations) configures automatic upgrades for you, but its channels differ from the AKS Standard recommendation:
+
+| Setting | AKS Automatic behavior | Your action |
+| ------- | ---------------------- | ----------- |
+| Kubernetes upgrades | Preconfigured as `stable`, which tracks minor version N-1 and its latest patch. You can't change the channel. | Keep the preconfigured channel. |
+| Node OS upgrades | Preconfigured as `NodeImage`, which includes security fixes and bug fixes. You can't change it to `SecurityPatch`. | Keep `NodeImage`. Don't apply the AKS Standard channel examples to Automatic. |
+| Maintenance windows | Automatic provides maintenance schedules that you can change. | Review both schedules. Use weekly windows of at least four hours. |
+| Update monitoring | Automatic upgrades don't replace operational monitoring. | Set up the alerts and weekly reviews in [Monitor update operations](#monitor-update-operations). |
+
+AKS Automatic uses node auto-provisioning (NAP). NAP manages node image updates separately from the cluster's `NodeImage` and `SecurityPatch` channels.
+Use [NAP maintenance and disruption controls](./node-auto-provisioning-upgrade-image.md) to manage these updates.
+Don't pin node images indefinitely or use disruption budgets that block all replacements.
 
 ### 1. Upgrade Kubernetes versions automatically
 
@@ -140,6 +157,9 @@ Canonical and Azure Linux publish OS security updates every day. With `SecurityP
 
 The `NodeImage` channel applies the full weekly node image, which contains security fixes and bug fixes. Every update reimages the nodes. Don't use `None` or `Unmanaged`. For more information, see [Autoupgrade node OS images](./auto-upgrade-node-os-image.md).
 
+> [!NOTE]
+> AKS Automatic keeps its preconfigured `NodeImage` channel. It doesn't support switching to `SecurityPatch`. For NAP-managed nodes, use the [NAP node image update guidance](./node-auto-provisioning-upgrade-image.md).
+
 ### 3. Set maintenance windows
 
 Maintenance windows control when automatic updates happen. Configure both windows on every cluster:
@@ -176,6 +196,110 @@ Node updates drain and replace nodes. Workloads that block a drain also block se
 - Run at least two replicas of each critical workload.
 - Configure surge settings (`maxSurge`) for each node pool. Make sure that you have the virtual machine quota and subnet IP addresses for the surge nodes.
 - Keep cluster extensions on auto-upgrade. Don't set `--auto-upgrade-minor-version false` unless you have a process to update the extension. For more information, see [Cluster extensions](./cluster-extensions.md).
+
+### Configure upgrades with infrastructure as code
+
+Keep the upgrade settings in your Bicep or Terraform configuration to prevent later deployments from reverting them.
+These examples configure AKS Standard with `rapid`, `SecurityPatch`, and two weekly maintenance windows.
+Use `stable` instead of `rapid` if you prefer minor version N-1.
+Use `NodeImage` for clusters that don't support `SecurityPatch`.
+
+The examples cover upgrade settings, not a complete cluster deployment.
+Keep your existing identity, network, node pool, and security settings.
+For existing resources, review a Bicep what-if or Terraform plan before deployment.
+Don't apply a plan that replaces a cluster or changes unrelated settings.
+
+#### Bicep
+
+Add this property inside the `properties` object of your existing `Microsoft.ContainerService/managedClusters` resource:
+
+```bicep
+autoUpgradeProfile: {
+  upgradeChannel: 'rapid'
+  nodeOSUpgradeChannel: 'SecurityPatch'
+}
+```
+
+Add these child resources to the same template.
+Replace `aks` with your cluster resource's symbolic name.
+Both schedules run weekly from 02:00 to 06:00 UTC, on different days:
+
+```bicep
+resource kubernetesMaintenance 'Microsoft.ContainerService/managedClusters/maintenanceConfigurations@2025-01-01' = {
+  parent: aks
+  name: 'aksManagedAutoUpgradeSchedule'
+  properties: {
+    maintenanceWindow: {
+      schedule: {
+        weekly: {
+          intervalWeeks: 1
+          dayOfWeek: 'Wednesday'
+        }
+      }
+      durationHours: 4
+      startTime: '02:00'
+      utcOffset: '+00:00'
+    }
+  }
+}
+
+resource nodeMaintenance 'Microsoft.ContainerService/managedClusters/maintenanceConfigurations@2025-01-01' = {
+  parent: aks
+  name: 'aksManagedNodeOSUpgradeSchedule'
+  properties: {
+    maintenanceWindow: {
+      schedule: {
+        weekly: {
+          intervalWeeks: 1
+          dayOfWeek: 'Tuesday'
+        }
+      }
+      durationHours: 4
+      startTime: '02:00'
+      utcOffset: '+00:00'
+    }
+  }
+}
+```
+
+For the resource schemas, see [Cluster upgrade settings](/azure/templates/microsoft.containerservice/managedclusters#managedclusterautoupgradeprofile) and [Maintenance configurations](/azure/templates/microsoft.containerservice/managedclusters/maintenanceconfigurations).
+
+#### Terraform
+
+Add these arguments and blocks inside your existing `azurerm_kubernetes_cluster` resource.
+Use a current AzureRM provider version that supports these fields.
+Both schedules match the Bicep example:
+
+```terraform
+automatic_upgrade_channel = "rapid"
+node_os_upgrade_channel   = "SecurityPatch"
+
+maintenance_window_auto_upgrade {
+  frequency   = "Weekly"
+  interval    = 1
+  duration    = 4
+  day_of_week = "Wednesday"
+  start_time  = "02:00"
+  utc_offset  = "+00:00"
+}
+
+maintenance_window_node_os {
+  frequency   = "Weekly"
+  interval    = 1
+  duration    = 4
+  day_of_week = "Tuesday"
+  start_time  = "02:00"
+  utc_offset  = "+00:00"
+}
+```
+
+Don't pin an older Kubernetes patch version in `kubernetes_version` or the node pool's `orchestrator_version`.
+Keep version declarations compatible with automatic upgrades.
+Check the plan after AKS upgrades your cluster.
+For the provider schema, see [`azurerm_kubernetes_cluster`](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/kubernetes_cluster).
+
+For AKS Automatic, keep `stable` and `NodeImage` in your cluster configuration.
+You can use the maintenance window examples to change its schedules.
 
 ## Monitor update operations
 
@@ -325,6 +449,9 @@ When you have more than one cluster, use [Azure Kubernetes Fleet Manager](/azure
 ### Choose what starts each update
 
 A member cluster keeps its own AKS auto-upgrade channels after it joins a fleet. When a channel is set on the cluster, AKS can upgrade the cluster in its own maintenance window, separately from the order in your Fleet update strategy. For each update type, choose one of these approaches:
+
+> [!IMPORTANT]
+> The strict-order option below applies to AKS Standard. AKS Automatic doesn't allow disabling its preconfigured upgrade channels. Don't assume Fleet gates prevent Automatic's own upgrades.
 
 | Approach | Cluster channels | Result |
 | -------- | ---------------- | ------ |
