@@ -298,7 +298,7 @@ For the resource schemas, see [Cluster upgrade settings](/azure/templates/micros
 #### Terraform
 
 Add these arguments and blocks inside your existing `azurerm_kubernetes_cluster` resource.
-Use a current AzureRM provider version that supports these fields.
+Use AzureRM provider version 4.0 or later. Version 3.x uses different argument names.
 Both schedules match the Bicep example:
 
 ```terraform
