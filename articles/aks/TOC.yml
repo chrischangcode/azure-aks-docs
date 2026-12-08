@@ -1072,6 +1072,8 @@
       items:
         - name: Vulnerability management overview
           href: concepts-vulnerability-management.md
+        - name: Keep clusters current with security patches
+          href: best-practices-security-patching.md
         - name: AKS Vulnerability Data API overview
           href: concepts-security-vulnerability-data-api.md
         - name: Use the AKS Vulnerability Data API
