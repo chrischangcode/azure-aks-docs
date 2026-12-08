@@ -4,8 +4,8 @@ description: Prescriptive guidance to configure Azure Kubernetes Service (AKS) c
 ms.topic: best-practice
 ms.subservice: aks-security
 ms.service: azure-kubernetes-service
-author: davidsmatlak
-ms.author: davidsmatlak
+author: chrischang
+ms.author: chrischang
 ms.date: 12/08/2026
 # Customer intent: As a platform or security engineer, I want a clear, prescriptive configuration for my AKS clusters and fleet, so that every environment receives the latest security patches in an order that matches my safe deployment practices.
 ---
